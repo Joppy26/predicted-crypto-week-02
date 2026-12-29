@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+output/
+state.json
+*.tmp
+.env
+.env.*
+*.key
+credentials*.json
+.predicted/
