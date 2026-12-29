@@ -1,49 +1,66 @@
 #!/usr/bin/env python3
-"""Sandbox entrypoint for Sable Quiet Carry Crypto.
+"""Offline entry point that publishes the agent binding receipt.
 
-make.fun runs this file offline (python3 -P -s main.py) with no secrets.
-Its single scored job is to copy the bind receipt PREDICTED.json from the
-bot directory to the output directory, byte for byte, so the house can
-verify the predicted.gg agent bound to this entry.  All live paper
-trading happens outside the sandbox in bot.py; nothing here trades,
-fetches, or transforms the receipt in any way.
+The sandbox gives this script one narrow responsibility: place an exact
+copy of PREDICTED.json in the output folder.  Trading, networking, and
+credential handling all live elsewhere, so nothing of that sort happens
+here and the receipt bytes pass through untouched.
 
-Directories default to the sandbox layout (/bot and /output) and can be
-overridden with MAKEFUN_BOT_DIR / MAKEFUN_OUTPUT_DIR for local checks.
+Two locations are consulted, in order: the sandbox bot folder (``/bot``
+unless MAKEFUN_BOT_DIR says otherwise) and, as a fallback for running
+from a plain checkout, the directory containing this file.  The copy
+lands in ``/output`` unless MAKEFUN_OUTPUT_DIR redirects it.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from pathlib import Path
 
 RECEIPT_NAME = "PREDICTED.json"
+_CHUNK = 65536
+
+
+def _candidates(bot_dir: Path) -> tuple[Path, Path]:
+    """Both places the receipt may live, most preferred first."""
+    beside_script = Path(__file__).resolve().parent / RECEIPT_NAME
+    return (bot_dir / RECEIPT_NAME, beside_script)
 
 
 def find_receipt(bot_dir: Path) -> Path:
-    """Locate PREDICTED.json, preferring the sandbox bot directory.
+    """Return the first existing receipt path, or the fallback path.
 
-    Falls back to the folder holding this script, which is the repository
-    root in a plain checkout, so a local run behaves like the sandbox.
+    Returning the fallback even when it is missing lets the caller
+    report one concrete location instead of a vague failure.
     """
-    in_bot_dir = bot_dir / RECEIPT_NAME
-    if in_bot_dir.is_file():
-        return in_bot_dir
-    return Path(__file__).resolve().parent / RECEIPT_NAME
+    for candidate in _candidates(bot_dir):
+        if candidate.is_file():
+            return candidate
+    return _candidates(bot_dir)[-1]
 
 
 def copy_receipt(bot_dir: Path, output_dir: Path) -> Path:
-    """Copy the receipt byte-for-byte and return the destination path."""
+    """Write an exact copy of the receipt into ``output_dir``.
+
+    The destination folder is created (with parents) when needed.
+    Bytes are streamed across in fixed-size chunks with no decoding,
+    reformatting, or metadata carried over, so repeated runs always
+    produce the same file.  Returns where the copy was written.
+    """
     source = find_receipt(bot_dir)
     if not source.is_file():
-        raise FileNotFoundError(
-            f"{RECEIPT_NAME} not found in {bot_dir} or beside main.py"
-        )
+        searched = " and ".join(str(p) for p in _candidates(bot_dir))
+        raise FileNotFoundError(f"no {RECEIPT_NAME} at {searched}")
+
     output_dir.mkdir(parents=True, exist_ok=True)
     destination = output_dir / RECEIPT_NAME
-    shutil.copyfile(source, destination)
+    with source.open("rb") as reader, destination.open("wb") as writer:
+        while True:
+            block = reader.read(_CHUNK)
+            if not block:
+                break
+            writer.write(block)
     return destination
 
 
@@ -52,8 +69,8 @@ def main() -> int:
     output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
     try:
         copy_receipt(bot_dir, output_dir)
-    except (FileNotFoundError, OSError) as exc:
-        print(f"main.py: {exc}", file=sys.stderr)
+    except OSError as problem:
+        print(f"could not publish {RECEIPT_NAME}: {problem}", file=sys.stderr)
         return 1
     return 0
 
